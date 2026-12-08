@@ -1,0 +1,25 @@
+# Secrets & credentials
+*.pass
+*.key
+*.pem
+*.env
+.env*
+device_meta.json
+accounts.db
+
+# Vendor captures, binaries & logs
+*.dll
+*.exe
+*.wasm
+*.log
+*.jsonl
+*.bin
+*.h264
+*.h265
+*.jpg
+*.jpeg
+*.png
+mediamtx
+capture/
+node_modules/
+.DS_Store
