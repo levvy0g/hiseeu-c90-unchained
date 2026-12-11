@@ -1,0 +1,51 @@
+# Frigate 0.14+ / 0.18 configuration example for Hiseeu C90 (2K HEVC main + 800x448 sub).
+# Assumes either MediaMTX (rtsp://127.0.0.1:8554) or bridge.js + Frigate's embedded go2rtc.
+#
+# Key playback fixes included below:
+#   - -tag:v hvc1: tags HEVC MP4 segments as hvc1 instead of hev1 so Safari / iOS can decode them.
+#   - -c:a aac -ar 48000 -ac 1 -b:a 64k: resamples the C90's raw 8 kHz mono AAC to 48 kHz AAC
+#     so Chrome and Safari MSE timeline scrubbing and playback do not stall.
+
+go2rtc:
+  ffmpeg:
+    aac: "-codec:a aac -ar 48000 -ac 1 -b:a 64k"
+    h264: "-codec:v libx264 -g:v 30 -preset:v superfast -tune:v zerolatency -profile:v main -level:v 3.1 -pix_fmt yuv420p -bf 0"
+  streams:
+    hiseeu_c90:
+      - http://kp2p-bridge:9000/hiseeu_c90.ts
+      - http://kp2p-bridge:9000/hiseeu_c90.aac
+      - ffmpeg:hiseeu_c90#audio=opus
+    hiseeu_c90_sub:
+      - http://kp2p-bridge:9000/hiseeu_c90_sub.ts
+    hiseeu_c90_h264:
+      - ffmpeg:hiseeu_c90#video=h264#width=1280#audio=copy
+      - ffmpeg:hiseeu_c90#audio=opus
+
+cameras:
+  front_yard:
+    ffmpeg:
+      output_args:
+        record: -f segment -segment_time 10 -segment_format mp4 -reset_timestamps 1 -strftime 1 -c:v copy -tag:v hvc1 -c:a aac -ar 48000 -ac 1 -b:a 64k
+      inputs:
+        - path: rtsp://127.0.0.1:8554/hiseeu_c90_sub
+          input_args: preset-rtsp-restream
+          roles:
+            - detect
+        - path: rtsp://127.0.0.1:8554/hiseeu_c90
+          input_args: preset-rtsp-restream
+          roles:
+            - record
+    detect:
+      enabled: true
+      width: 800
+      height: 448
+      fps: 5
+    record:
+      enabled: true
+      retain:
+        days: 3
+        mode: motion
+    live:
+      streams:
+        main: hiseeu_c90_h264
+        sub: hiseeu_c90_sub

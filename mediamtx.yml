@@ -1,13 +1,13 @@
-# Clean MediaMTX example for Hiseeu C90 (local KP2P AUTH3 -> RTSP/WebRTC, zero cloud)
+# Single-camera MediaMTX example for Hiseeu C90 / EseeCloud (monopoly=1) cameras.
 #
 # Setup:
-#   1. Store your camera's 6-character device password at ~/.config/hiseeu/kp2p.pass (chmod 600).
-#   2. Replace YOUR_CAMERA_IP (e.g. 192.168.1.50) and YOUR_CLOUD_ID (10-digit EseeCloud ID) below.
+#   1. Save the 6-character device_password to ~/.config/hiseeu/kp2p.pass (chmod 600).
+#   2. Replace YOUR_CAMERA_IP (e.g. 192.168.1.50) and YOUR_CLOUD_ID (10-digit EseeCloud ID).
 #   3. Run: mediamtx ./mediamtx.yml
 #
 # Streams:
-#   - Main (2K HEVC, 15 fps, for recording/face crops): rtsp://127.0.0.1:8554/hiseeu_c90
-#   - Sub  (800x448 HEVC, 15 fps, for Frigate detect):  rtsp://127.0.0.1:8554/hiseeu_c90_sub
+#   - Main (2K HEVC + 48 kHz AAC audio): rtsp://127.0.0.1:8554/hiseeu_c90
+#   - Sub  (800x448 HEVC for detection): rtsp://127.0.0.1:8554/hiseeu_c90_sub
 
 logLevel: info
 logDestinations: [stdout]
@@ -28,9 +28,9 @@ moq: no
 
 paths:
   hiseeu_c90:
-    runOnInit: sh -c 'node ./kp2p.js --host YOUR_CAMERA_IP --user admin --passfile "$HOME/.config/hiseeu/kp2p.pass" --eseeid YOUR_CLOUD_ID --ch 0 --stream 0 --out - | ffmpeg -hide_banner -loglevel warning -fflags +nobuffer -flags low_delay -probesize 16384 -analyzeduration 1500000 -use_wallclock_as_timestamps 1 -blocksize 256 -f hevc -i pipe:0 -c:v copy -bsf:v "setts=pts=if(eq(N\,0)\,0\,max(PREV_OUTPTS+1\,PTS-STARTPTS)):dts=if(eq(N\,0)\,0\,max(PREV_OUTDTS+1\,PTS-STARTPTS))" -flush_packets 1 -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/hiseeu_c90'
+    runOnInit: /usr/bin/env HISEEU_HOST=YOUR_CAMERA_IP HISEEU_ESEEID=YOUR_CLOUD_ID HISEEU_PASS_FILE=${HOME}/.config/hiseeu/kp2p.pass HISEEU_TALK_SOCK=/tmp/hiseeu_c90.sock /bin/bash ./stream_c90.sh 0 hiseeu_c90
     runOnInitRestart: yes
 
   hiseeu_c90_sub:
-    runOnInit: sh -c 'node ./kp2p.js --host YOUR_CAMERA_IP --user admin --passfile "$HOME/.config/hiseeu/kp2p.pass" --eseeid YOUR_CLOUD_ID --ch 0 --stream 1 --out - | ffmpeg -hide_banner -loglevel warning -fflags +nobuffer -flags low_delay -probesize 16384 -analyzeduration 1500000 -use_wallclock_as_timestamps 1 -blocksize 256 -f hevc -i pipe:0 -c:v copy -bsf:v "setts=pts=if(eq(N\,0)\,0\,max(PREV_OUTPTS+1\,PTS-STARTPTS)):dts=if(eq(N\,0)\,0\,max(PREV_OUTDTS+1\,PTS-STARTPTS))" -flush_packets 1 -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/hiseeu_c90_sub'
+    runOnInit: /usr/bin/env HISEEU_HOST=YOUR_CAMERA_IP HISEEU_ESEEID=YOUR_CLOUD_ID HISEEU_PASS_FILE=${HOME}/.config/hiseeu/kp2p.pass /bin/bash ./stream_c90.sh 1 hiseeu_c90_sub
     runOnInitRestart: yes

@@ -1,0 +1,36 @@
+# Multi-camera MediaMTX example (two standalone Hiseeu C90 / EseeCloud cameras).
+# Each camera gets its own 6-character device_password file (chmod 600).
+
+logLevel: info
+logDestinations: [stdout]
+
+readTimeout: 30s
+writeTimeout: 30s
+
+rtsp: yes
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp, udp]
+
+rtmp: no
+srt: no
+hls: no
+webrtc: yes
+webrtcAddress: 127.0.0.1:8889
+moq: no
+
+paths:
+  cam1:
+    runOnInit: /usr/bin/env HISEEU_HOST=192.168.1.50 HISEEU_ESEEID=YOUR_CLOUD_ID_1 HISEEU_PASS_FILE=${HOME}/.config/hiseeu/cam1.pass HISEEU_TALK_SOCK=/tmp/cam1.sock /bin/bash ./stream_c90.sh 0 cam1
+    runOnInitRestart: yes
+
+  cam1_sub:
+    runOnInit: /usr/bin/env HISEEU_HOST=192.168.1.50 HISEEU_ESEEID=YOUR_CLOUD_ID_1 HISEEU_PASS_FILE=${HOME}/.config/hiseeu/cam1.pass /bin/bash ./stream_c90.sh 1 cam1_sub
+    runOnInitRestart: yes
+
+  cam2:
+    runOnInit: /usr/bin/env HISEEU_HOST=192.168.1.51 HISEEU_ESEEID=YOUR_CLOUD_ID_2 HISEEU_PASS_FILE=${HOME}/.config/hiseeu/cam2.pass HISEEU_TALK_SOCK=/tmp/cam2.sock /bin/bash ./stream_c90.sh 0 cam2
+    runOnInitRestart: yes
+
+  cam2_sub:
+    runOnInit: /usr/bin/env HISEEU_HOST=192.168.1.51 HISEEU_ESEEID=YOUR_CLOUD_ID_2 HISEEU_PASS_FILE=${HOME}/.config/hiseeu/cam2.pass /bin/bash ./stream_c90.sh 1 cam2_sub
+    runOnInitRestart: yes

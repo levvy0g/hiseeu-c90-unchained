@@ -1,0 +1,22 @@
+[
+  {
+    "name": "front_cam",
+    "host": "192.168.1.50",
+    "user": "admin",
+    "eseeid": "YOUR_CLOUD_ID_1",
+    "passfile": "/home/user/.config/hiseeu/cam1.pass",
+    "audio": true,
+    "talk": true,
+    "sub": true
+  },
+  {
+    "name": "back_cam",
+    "host": "192.168.1.51",
+    "user": "admin",
+    "eseeid": "YOUR_CLOUD_ID_2",
+    "passfile": "/home/user/.config/hiseeu/cam2.pass",
+    "audio": true,
+    "talk": true,
+    "sub": true
+  }
+]

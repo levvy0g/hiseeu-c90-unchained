@@ -1,0 +1,32 @@
+# go2rtc configuration examples for Hiseeu C90 / EseeCloud (monopoly=1) cameras.
+#
+# Option A (recommended for Frigate + multi-camera + audio + siren/spotlight):
+#   Run `node bridge.js` alongside go2rtc. bridge.js handles the TCP :10000 sleep poller,
+#   keeps video (.ts) and resampled 48 kHz AAC (.aac) on separate single-input ffmpeg pipelines,
+#   and exposes /control/<name>/(siren|spotlight).
+#
+# Option B (direct exec: inside go2rtc, single camera, video-only):
+#   No bridge.js needed. go2rtc launches kp2p.js + ffmpeg on demand.
+
+ffmpeg:
+  aac: "-codec:a aac -ar 48000 -ac 1 -b:a 64k"
+  h264: "-codec:v libx264 -g:v 30 -preset:v superfast -tune:v zerolatency -profile:v main -level:v 3.1 -pix_fmt yuv420p -bf 0"
+
+streams:
+  # --- Option A: via bridge.js (2K HEVC + 48 kHz AAC for MSE/HLS + Opus for WebRTC) ---
+  c90_main:
+    - http://127.0.0.1:9000/hiseeu_c90.ts
+    - http://127.0.0.1:9000/hiseeu_c90.aac
+    - ffmpeg:c90_main#audio=opus
+
+  c90_sub:
+    - http://127.0.0.1:9000/hiseeu_c90_sub.ts
+
+  # Optional H.264 stream for browsers/phones that struggle with live HEVC over WebRTC
+  c90_h264:
+    - ffmpeg:c90_main#video=h264#width=1280#audio=copy
+    - ffmpeg:c90_main#audio=opus
+
+  # --- Option B: direct exec: (no bridge.js, video-only) ---
+  c90_exec:
+    - "exec:sh -c 'node /path/to/kp2p.js --host YOUR_CAMERA_IP --user admin --passfile /path/to/kp2p.pass --eseeid YOUR_CLOUD_ID --ch 0 --stream 0 --out - | ffmpeg -hide_banner -loglevel warning -fflags +nobuffer+genpts -flags low_delay -probesize 16384 -analyzeduration 1500000 -use_wallclock_as_timestamps 1 -blocksize 256 -f hevc -i pipe:0 -c:v copy -mpegts_flags +resend_headers -flush_packets 1 -f mpegts pipe:1'"

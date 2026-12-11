@@ -6,6 +6,8 @@
 .env*
 device_meta.json
 accounts.db
+cameras.json
+*.sock
 
 # Vendor captures, binaries & logs
 *.dll
@@ -19,6 +21,8 @@ accounts.db
 *.jpg
 *.jpeg
 *.png
+!assets/*.jpg
+!assets/*.png
 mediamtx
 capture/
 node_modules/

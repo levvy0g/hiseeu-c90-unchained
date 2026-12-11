@@ -1,71 +1,89 @@
 # hiseeu-c90-unchained
 
-Local RTSP and WebRTC for a standalone Hiseeu C90 camera without EseeCloud.
+Local 2K HEVC video, live audio, two-way talkback, and siren/spotlight control for standalone EseeCloud / Juan `monopoly=1` (`JAB...` serial) battery and solar IP cameras, tested on the Hiseeu C90. Feeds directly into Frigate, go2rtc, or MediaMTX over LAN with no vendor cloud and no firmware flashing.
 
-Before you do anything: plug the camera into wall power and turn continuous recording ON in the EseeCloud app while it still has internet. If it's left in battery sleep mode it shuts Wi-Fi down and port 10000 won't answer at all. Don't lock yourself out before changing that setting.
+![Local 2560x1440 HEVC frame pulled from a WAN-blocked Hiseeu C90 over TCP 10000](assets/c90-local-2k.jpg)
 
-## What's actually open on the C90
+*2560x1440 main stream captured locally over KP2P with router WAN access blocked (note the offline RTC reset in the corner).*
 
-Port 554, 80, 8899, ONVIF, HTTP, bubble, eseecloud in go2rtc, UDP discovery: none of it exists on this firmware. The only open port on the camera is TCP `10000`, speaking Juan/EseeCloud KP2P over WebSocket.
+## Battery and sleep behavior
 
-A few firmware quirks you hit immediately on a standalone C90:
+Streaming works on battery while the camera is awake, though keeping a 24/7 stream open drains the pack quickly. Plug it into USB power (or a steady solar supply) if you want continuous recording.
 
-1. The embedded HTTP parser on port 10000 is case-sensitive. Node's built-in undici `WebSocket` sends lowercase `sec-websocket-key:` and `permessage-deflate`, and the camera closes the TCP socket with 0 bytes. Sending Title-Case `Sec-WebSocket-Key:` over a raw `net.Socket` gets `HTTP/1.1 101 Switching Protocols`. `kp2p.js` talks raw RFC 6455 over `net.Socket` with zero dependencies.
+When a battery C90 enters sleep mode:
+- It stays joined to Wi-Fi and still answers ICMP ping (`ttl=255`, ~500-900 ms RTT).
+- TCP port `10000` closes and returns `ECONNREFUSED`.
+- PIR motion wakes the camera and reopens TCP `10000` even with WAN access blocked at the router.
+- Both `stream_c90.sh` and `bridge.js` probe TCP `10000` every 2 seconds before spawning `kp2p.js` or `ffmpeg`, so sleeping cameras reconnect on wake without leaking FIFO-blocked `ffmpeg` processes.
 
-```text
-# lowercase headers -> immediate TCP EOF (0 bytes)
-GET / HTTP/1.1
-upgrade: websocket
-connection: Upgrade
-sec-websocket-key: ...
+## What is actually open on the camera
 
-# title-case headers -> HTTP/1.1 101 Switching Protocols
-GET / HTTP/1.1
-Host: <cam-ip>:10000
-Upgrade: websocket
-Connection: Upgrade
-Sec-WebSocket-Key: ...
-Sec-WebSocket-Version: 13
-```
+Port 554, 80, 8899, ONVIF, HTTP, bubble, go2rtc's `eseecloud://` source, and UDP discovery are all absent on standalone C90 firmware. The only open port is TCP `10000`, speaking Juan/EseeCloud KP2P over WebSocket.
 
-2. Standalone C90 cameras (`monopoly=1` in EseeCloud's device API, `JAB...` serial) don't authenticate with their raw 6-character `device_password`. The client has to hash it first:
+Four protocol quirks you hit right away:
 
-```text
-md5(eseeid + device_password + "JAE&.^F12")
-```
+1. **Case-sensitive HTTP upgrade parser.** Node's built-in undici `WebSocket` sends lowercase `sec-websocket-key:` and `permessage-deflate`, and the camera closes the socket with 0 bytes. Sending Title-Case headers (`Sec-WebSocket-Key:`) over a raw `net.Socket` returns `HTTP/1.1 101 Switching Protocols`. `kp2p.js` implements raw RFC 6455 framing over `net.Socket` with zero npm dependencies.
 
-3. Because that MD5 hex string is 32 characters, legacy `AUTH_REQ` (`cmd=10`, AES-128-ECB) always returns `-20`. The camera expects `AUTH3_REQ` (`cmd=140`): a 2048-byte zero-padded payload (`1024B` username + `1024B` derived hash) wrapped in `IOT_DATA_PRIOR` (`iot_cmd=43`). It answers `cmd=141` with `result=0`.
+   ```text
+   # lowercase headers -> immediate TCP EOF (0 bytes)
+   GET / HTTP/1.1
+   upgrade: websocket
+   connection: Upgrade
+   sec-websocket-key: ...
 
-4. The camera periodically sends `IOT_PING` (`17`) frames and expects `IOT_PONG` (`18`) back to keep the stream alive.
+   # title-case headers -> HTTP/1.1 101 Switching Protocols
+   GET / HTTP/1.1
+   Host: <cam-ip>:10000
+   Upgrade: websocket
+   Connection: Upgrade
+   Sec-WebSocket-Key: ...
+   Sec-WebSocket-Version: 13
+   ```
 
-## Get your credentials off EseeCloud once
+2. **Salted MD5 wire password.** Standalone cameras (`monopoly=1` in EseeCloud's device API, `JAB...` serial) reject the raw 6-character `device_password`. The client hashes it first:
 
-You need your camera's 10-digit Cloud ID (`eseeid`) and the 6-character `device_password` EseeCloud provisioned on it when you paired it.
+   ```text
+   md5(eseeid + device_password + "JAE&.^F12")
+   ```
 
-Open `https://v.dvr163.com/?type=hiseeu#/` in a browser, open DevTools -> Network -> Fetch/XHR, and log in. Find the response for:
+3. **`AUTH3_REQ` instead of legacy `AUTH_REQ`.** Because the MD5 hex string is 32 bytes, legacy `AUTH_REQ` (`cmd=10`, AES-128-ECB) returns `-20`. The camera expects `AUTH3_REQ` (`cmd=140`): a 2048-byte zero-padded payload (`1024B` username + `1024B` hash) inside `IOT_DATA_PRIOR` (`iot_cmd=43`), answering `cmd=141` with `result=0`.
 
-```text
-https://openapi.dvr163.com/device/device?method=list_v3...
-```
+4. **Keep-alive pings.** The camera sends `IOT_PING` (`17`) frames during a live session and drops the socket if it does not receive `IOT_PONG` (`18`) back.
 
-Pull `eseeid`, `device_user` (almost always `admin`), and `device_password` (6 chars) from `list[0]`. Save just the 6-char password to a `chmod 600` file:
+## Pull credentials from EseeCloud once
 
-```sh
-mkdir -p ~/.config/hiseeu && chmod 700 ~/.config/hiseeu
-(umask 077; read -rs -p "6-char password: " P; printf '%s' "$P" > ~/.config/hiseeu/kp2p.pass; unset P; echo)
-```
+You need each camera's 10-digit Cloud ID (`eseeid`) and the 6-character `device_password` provisioned during pairing.
 
-Close EseeCloud. You won't need it again.
+1. Open `https://v.dvr163.com/?type=hiseeu#/` in a browser, open DevTools -> Network -> Fetch/XHR, and sign in.
+2. Inspect the JSON response for:
 
-## Test the camera directly
+   ```text
+   https://openapi.dvr163.com/device/device?method=list_v3...
+   ```
 
-Needs Node.js 18+, `ffmpeg`/`ffprobe`, and [MediaMTX](https://github.com/bluenviron/mediamtx/releases).
+3. Read `eseeid`, `device_user` (usually `admin`), and `device_password` (6 chars) from `list[0]`. If you have multiple cameras, each one appears as its own entry (`list[0]`, `list[1]`, ...) with its own `eseeid` and 6-character `device_password`. Save each password to a separate `chmod 600` file:
+
+   ```sh
+   mkdir -p ~/.config/hiseeu && chmod 700 ~/.config/hiseeu
+   (umask 077; read -rs -p "6-char password: " P; printf '%s' "$P" > ~/.config/hiseeu/kp2p.pass; unset P; echo)
+   ```
+
+4. Close EseeCloud. You do not need the portal again.
+
+**Troubleshooting `code=-20`:**
+- `code=-20` means the 6-character `device_password` does not match what the camera holds.
+- The EseeCloud iOS app has no Device Password menu for standalone C90s, so pull it from `list_v3` on `v.dvr163.com`.
+- Common factory defaults (`123456`, `admin`, `888888`, `000000`) fail on `monopoly=1` cameras.
+
+## Direct camera test
+
+Needs Node.js 18+ and `ffmpeg`/`ffprobe`. Run the protocol handshake first:
 
 ```sh
 node kp2p.js --host YOUR_CAMERA_IP --hello
 ```
 
-Then pull a 4-second test clip off main (`--stream 0`) and sub (`--stream 1`):
+Pull 4 seconds off main (`--stream 0`, 2560x1440) and sub (`--stream 1`, 800x448):
 
 ```sh
 node kp2p.js --host YOUR_CAMERA_IP --user admin \
@@ -77,7 +95,7 @@ node kp2p.js --host YOUR_CAMERA_IP --user admin \
   --eseeid YOUR_CLOUD_ID --ch 0 --stream 1 --seconds 4 --out sub.h265
 ```
 
-Actual output from my C90:
+Sample output:
 
 ```text
 [c90] handshake OK
@@ -90,42 +108,93 @@ Actual output from my C90:
 [c90] done: 58 frames, 28196 bytes
 ```
 
-The C90 serves `--stream 0` and `--stream 1` at the same time without refusing the second session.
+The camera serves `--stream 0` and `--stream 1` concurrently on two separate sessions.
 
-## MediaMTX bridge (RTSP + browser WebRTC)
+## Live audio, two-way talkback, and siren/spotlight
 
-Replace `YOUR_CAMERA_IP` and `YOUR_CLOUD_ID` in `mediamtx.yml` and run:
+`kp2p.js` handles camera audio, VOP2P speaker talkback, and spotlight/siren controls over the same KP2P session:
+
+- **Live camera audio (`ftype === 0`):** Pass `--audio-out /tmp/c90.aac.fifo` (file or named FIFO). `kp2p.js` writes raw ADTS AAC frames from the camera, injects silent ADTS frames during gaps so `ffmpeg` never stalls, and automatically reopens the FIFO if the reader restarts.
+- **Two-way talkback (`VOP2P`, `cmd=60/61`):** Pass `--talk-sock /tmp/c90.sock`. Clients connect to that Unix domain socket using 5-byte framed messages (`u8 type + u32BE len + payload`):
+  - `0x01 CALL`: JSON `{"priority":"normal","timeout_s":60}` opens half-duplex talkback (`VOP2P_CALL`) and ducks incoming camera audio to silence while you speak.
+  - `0x02 AUDIO`: raw 8 kHz mono G.711 A-law (`alaw`), paced into 20 ms (160 B) or 40 ms (320 B) `MARF` `headType=2` packets.
+  - `0x03 HANGUP`: ends talkback (`VOP2P_HANGUP`).
+  - `0x04 STATUS`: returns current talk floor state as JSON.
+- **Siren and spotlight (`SETUP` `cmd=80` / `SETUP2` `cmd=150`):** Send a `0x05 CONTROL` frame over `--talk-sock` with JSON `{"action":"spotlight","on":true}` or `{"action":"siren","on":true,"duration_s":10}` (verified on C90 firmware using `R/LightManCtrl` and `R/SoundManCtrl`). When using `bridge.js`, trigger them over HTTP:
+
+  ```sh
+  curl -X POST http://127.0.0.1:9000/control/hiseeu_c90/spotlight -d '{"on":true}'
+  curl -X POST http://127.0.0.1:9000/control/hiseeu_c90/spotlight -d '{"on":false}'
+  curl -X POST http://127.0.0.1:9000/control/hiseeu_c90/siren -d '{"on":true,"duration_s":5}'
+  curl -X POST http://127.0.0.1:9000/control/hiseeu_c90/siren -d '{"on":false}'
+  ```
+
+Run the included unit tests (Node built-in test runner, no dependencies):
+
+```sh
+node --test test_kp2p_vop2p.js
+```
+
+## Browser playback fixes (`hvc1` and 48 kHz AAC)
+
+Two raw C90 stream quirks break browser MSE playback and Frigate timeline seeking if you copy everything verbatim:
+
+1. **8 kHz mono AAC audio:** The C90 outputs `AAC 8000 Hz 1ch`. Chrome and Safari MSE players stall or fail to scrub recordings with 8 kHz AAC. Resample audio to 48 kHz AAC (`-c:a aac -ar 48000 -ac 1 -b:a 64k`) for MSE/HLS/recordings, and add an Opus track in `go2rtc` for WebRTC.
+2. **HEVC MP4 codec tag:** When stream-copying 2K HEVC into `.mp4` segments (such as Frigate recordings), pass `-tag:v hvc1` so Safari and iOS decoders accept the MP4 container instead of rejecting `hev1`.
+3. **Low-bitrate probing and monotonic timestamps:** Keep `-blocksize 256 -probesize 16384 -analyzeduration 1500000` (a still/dark room drops to ~1-2 KB/s, starving `ffmpeg`'s default 32 KB buffer) and the `setts` bitstream filter in `stream_c90.sh` (forces `PTS == DTS` so MediaMTX WebRTC does not reject the stream for non-existent B-frames).
+
+## Option 1: MediaMTX bridge (RTSP + WebRTC)
+
+Edit `YOUR_CAMERA_IP` and `YOUR_CLOUD_ID` in `mediamtx.yml` (or see `examples/mediamtx-multi.yml` for two cameras) and run:
 
 ```sh
 mediamtx ./mediamtx.yml
 ```
 
-Two `ffmpeg` flags in `mediamtx.yml` are there on purpose, don't strip them:
-- `-blocksize 256 -probesize 16384 -analyzeduration 1500000`: in a dark/still room the C90 drops to ~1-2 KB/s, which starves `ffmpeg`'s default 32 KB pipe buffer past MediaMTX's read timeout.
-- `-bsf:v "setts=..."`: forces monotonic `PTS == DTS` with zero re-encoding. Without it, `-use_wallclock_as_timestamps 1` on raw Annex-B HEVC occasionally emits `DTS != PTS`, which makes MediaMTX close WebRTC viewers with `WebRTC doesn't support H265 streams with B-frames` even though there are no B-frames.
-
-Check both local RTSP streams:
+`mediamtx.yml` calls `./stream_c90.sh`, which handles the TCP `10000` sleep poll, resamples audio to 48 kHz AAC, and publishes both paths:
 
 ```sh
-ffprobe -v error -rtsp_transport tcp -show_entries stream=codec_name,width,height,r_frame_rate,pix_fmt -of compact rtsp://127.0.0.1:8554/hiseeu_c90
-# stream|codec_name=hevc|width=2560|height=1440|pix_fmt=yuvj420p|r_frame_rate=15/1
+ffprobe -v error -rtsp_transport tcp -show_entries stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate -of compact rtsp://127.0.0.1:8554/hiseeu_c90
+# stream|codec_name=hevc|codec_type=video|width=2560|height=1440|r_frame_rate=15/1
+# stream|codec_name=aac|codec_type=audio|sample_rate=48000
 
-ffprobe -v error -rtsp_transport tcp -show_entries stream=codec_name,width,height,r_frame_rate,pix_fmt -of compact rtsp://127.0.0.1:8554/hiseeu_c90_sub
-# stream|codec_name=hevc|width=800|height=448|pix_fmt=yuvj420p|r_frame_rate=15/1
+ffprobe -v error -rtsp_transport tcp -show_entries stream=codec_type,codec_name,width,height,r_frame_rate -of compact rtsp://127.0.0.1:8554/hiseeu_c90_sub
+# stream|codec_name=hevc|codec_type=video|width=800|height=448|r_frame_rate=15/1
 ```
 
-Browser playback via MediaMTX WebRTC (Chrome/Safari, native H.265):
+WebRTC test pages served by MediaMTX:
 - `http://127.0.0.1:8889/hiseeu_c90/`
 - `http://127.0.0.1:8889/hiseeu_c90_sub/`
 
-## Frigate config
+## Option 2: `bridge.js` + go2rtc / Frigate
 
-Run detect on the 800x448 sub-stream (~145 kbps) and record on the 2K main stream:
+For Docker or multi-camera Frigate setups, `bridge.js` runs separate single-input `ffmpeg` pipelines for video (`/<name>.ts`) and 48 kHz AAC audio (`/<name>.aac`) so a stalled audio FIFO can never block video, exposes `/health`, and relays siren/spotlight HTTP calls.
+
+Single camera:
+
+```sh
+C90_HOST=192.168.1.50 C90_ESEEID=YOUR_CLOUD_ID C90_PASS_FILE=~/.config/hiseeu/kp2p.pass node bridge.js
+```
+
+Multiple cameras (copy `examples/cameras.example.json` to `cameras.json`):
+
+```sh
+C90_CONFIG=./cameras.json node bridge.js
+```
+
+Complete configs are in `examples/`:
+- `examples/go2rtc.yaml`: `bridge.js` HTTP inputs (HEVC + 48 kHz AAC + Opus + optional H.264 stream) and a direct `exec:` fallback.
+- `examples/frigate.yml`: Frigate detect on `800x448` sub-stream + 2K main recording with `-tag:v hvc1` and 48 kHz AAC.
+- `examples/mediamtx-multi.yml`: Two-camera MediaMTX setup.
+
+Minimal Frigate camera block:
 
 ```yaml
 cameras:
-  hiseeu_c90:
+  front_yard:
     ffmpeg:
+      output_args:
+        record: -f segment -segment_time 10 -segment_format mp4 -reset_timestamps 1 -strftime 1 -c:v copy -tag:v hvc1 -c:a aac -ar 48000 -ac 1 -b:a 64k
       inputs:
         - path: rtsp://127.0.0.1:8554/hiseeu_c90_sub
           input_args: preset-rtsp-restream
@@ -142,17 +211,18 @@ cameras:
       fps: 5
 ```
 
-If Frigate is in Docker without `network_mode: host`, change `rtspAddress` in `mediamtx.yml` from `127.0.0.1:8554` to your LAN or Docker bridge IP.
+If Frigate runs in Docker without `network_mode: host`, point `rtspAddress` (or `HTTP_BIND` in `bridge.js`) at your Docker bridge or LAN IP instead of `127.0.0.1`.
 
-## Cut its internet access
+## Block WAN access at the router
 
-After verifying your local stream, assign a static DHCP lease to the camera's MAC and block WAN (internet) traffic to its IP at your router (`LAN -> WAN` and `WAN -> LAN`, all protocols) so OTA firmware updates can't silently kill port 10000 later.
+Once your local stream works:
 
-Don't use Wi-Fi MAC filtering for this. That kicks it off your LAN completely. Use IPv4 firewall filtering between LAN and WAN.
+1. Reserve a static DHCP lease for the camera's MAC address.
+2. Add IPv4 firewall rules blocking both `LAN -> WAN` and `WAN -> LAN` (all protocols) for the camera's IP. That stops OTA firmware updates from closing port `10000` later.
+3. Do not use Wi-Fi MAC filtering. That kicks the camera off your LAN completely.
+4. Power-cycle the camera with the firewall rules active and confirm the local bridge reconnects on its own.
 
-Power-cycle the camera once the firewall rule is up (unplug USB and cycle its power switch/button if the internal battery keeps it alive) and make sure MediaMTX reconnects on its own with no internet. Mine came back up on both streams after a cold boot with WAN blocked.
-
-Audio frames (`ftype === 0`) are ignored by `kp2p.js` (video only). And obviously don't port-forward `10000` to the internet, there's no TLS on KP2P.
+Do not port-forward TCP `10000` to the internet. KP2P has no TLS.
 
 ## License
 
